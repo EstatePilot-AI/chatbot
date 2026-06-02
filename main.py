@@ -38,7 +38,7 @@ API_URL = "https://estatepilot.runasp.net/api/Property/GetAllPropertiesWithDetai
 
 # How many FAISS candidates to retrieve before filtering / scoring.
 # Larger pool → FilterEngine has more candidates to work with.
-FAISS_CANDIDATE_POOL = 100
+FAISS_CANDIDATE_POOL = 300
 
 # How many results to surface to the user after filtering + scoring.
 TOP_N_RESULTS = 5
@@ -150,33 +150,34 @@ def _run_rag_pipeline(
 
     # ── Level 1: Standard Search ──
     filtered, used_fallback = FilterEngine.apply_filters(raw_candidates, accumulated_filters)
-    
+
     def get_ranked_with_conf(props, filters, sort, relax):
-        if not props: return [], 0.0
-        # Re-score with relaxation
+        if not props:
+            return [], 0.0
+
         scored = []
         for p in props:
-            # We must inject the score into the object to sort by it as secondary
-            # We also pass the query for keyword fallback
-            p["_conf"] = DecisionEngine._score(p, filters, relaxation=relax, raw_query=query)
-            scored.append(p)
-        
-        # In DecisionEngine.rank_properties, it calls _score again. 
-        # We need to make sure it uses the relaxation factor.
-        # But DecisionEngine is static, so we'll just sort here manually to be safe or update DecisionEngine.
-        
-        # Primary Sort: sort_by (price_desc, price_asc, area_desc, area_asc)
-        def sort_key(p):
+            scored.append({
+                "prop": p,
+                "conf": DecisionEngine._score(p, filters, relaxation=relax, raw_query=query),
+            })
+
+        def sort_key(item):
+            prop = item["prop"]
             primary = 0
-            if sort == "price_desc": primary = -(p.get("price") or 0)
-            elif sort == "price_asc": primary = (p.get("price") or 0)
-            elif sort == "area_desc": primary = -(p.get("area") or 0)
-            elif sort == "area_asc": primary = (p.get("area") or 0)
-            return (primary, -p["_conf"])
-            
+            if sort == "price_desc":
+                primary = -(prop.get("price") or 0)
+            elif sort == "price_asc":
+                primary = (prop.get("price") or 0)
+            elif sort == "area_desc":
+                primary = -(prop.get("area") or 0)
+            elif sort == "area_asc":
+                primary = (prop.get("area") or 0)
+            return (primary, -item["conf"])
+
         scored.sort(key=sort_key)
-        max_c = max([p["_conf"] for p in scored]) if scored else 0.0
-        return scored, max_c
+        max_c = max((item["conf"] for item in scored), default=0.0)
+        return [item["prop"] for item in scored], max_c
 
     # Attempt Level 1
     ranked_l1, conf_l1 = get_ranked_with_conf(filtered, accumulated_filters, sort_by, relax=1.0)
@@ -191,6 +192,55 @@ def _run_rag_pipeline(
             return ranked_l2[:result_limit], used_fallback, conf_l2
 
     return ranked_l1[:result_limit], used_fallback, conf_l1
+
+
+def _collect_all_candidates(limit: int = 500) -> List[Dict[str, Any]]:
+    """Return a broad candidate pool directly from cached data for recommendation."""
+    properties = cache_mgr.get_properties()
+    if not properties:
+        return []
+    return properties[:limit]
+
+
+def _recommend_best_property(query: str, filters: Dict[str, Any], sort_by: str = "relevance") -> Optional[Dict[str, Any]]:
+    """Rank the full available property pool and return the best fit."""
+    candidates = _collect_all_candidates(limit=1000)
+    if not candidates:
+        return None
+
+    ranked = DecisionEngine.rank_properties(candidates, filters, sort_by=sort_by)
+    if not ranked:
+        return None
+
+    if query:
+        # Re-score with relaxed query awareness so natural-language preferences matter more.
+        scored = []
+        for prop in ranked:
+            score = DecisionEngine._score(prop, filters, relaxation=1.0, raw_query=query)
+            scored.append((prop, score))
+        scored.sort(key=lambda item: item[1], reverse=True)
+        return scored[0][0]
+
+    return ranked[0]
+
+
+def _build_recommendation_followup(filters: Dict[str, Any]) -> str:
+    missing = []
+    if filters.get("max_price") is None and filters.get("min_price") is None:
+        missing.append("الميزانية")
+    if filters.get("min_area") is None and filters.get("max_area") is None:
+        missing.append("المساحة")
+    if filters.get("rooms") is None:
+        missing.append("عدد الغرف")
+    if filters.get("bathrooms") is None:
+        missing.append("عدد الحمامات")
+    if filters.get("city") is None and filters.get("district") is None and filters.get("governorate") is None:
+        missing.append("المكان")
+
+    if not missing:
+        return ""
+
+    return "علشان أرشحلك حاجة أدق، ابعتلي " + " و ".join(missing[:3]) + "."
 
 
 # ---------------------------------------------------------------------------
@@ -272,14 +322,29 @@ async def ai_advisor_endpoint(req: ChatRequest):
         }
     
     # ── 3. Merge into session ─────────────────────────────────────────────
+    # Reset stale filters when the user clearly switches to a fresh search.
+    if intent in {"search", "recommend", "compare", "negotiate"} and analysis.get("filters"):
+        has_new_filters = any(v is not None for v in analysis["filters"].values())
+        active_search = session_mgr.get_active_search(user_id)
+        if has_new_filters and (
+            not active_search
+            or active_search.get("intent") != intent
+            or session_mgr.should_reset_filters_for_query(user_id, query)
+        ):
+            session_mgr.reset_filters(user_id)
+
     # Backwards compatible mapping
     session_mgr.merge_filters(user_id, analysis)
+    session_mgr.set_active_search(user_id, query, analysis.get("filters", {}), intent)
     
     accumulated_filters = session_mgr.get_accumulated_filters(user_id)
     extra_preferences   = session_mgr.get_extra_preferences(user_id)
     
     sort_by = analysis.get("sort_by", "relevance")
     limit   = analysis.get("limit", TOP_N_RESULTS)
+    if limit is None:
+        limit = TOP_N_RESULTS
+    limit = max(1, min(int(limit), 20))
 
     logger.info(f"[{user_id}] Detected intent: {intent}")
     logger.info(f"[{user_id}] Accumulated filters: {accumulated_filters}")
@@ -289,10 +354,11 @@ async def ai_advisor_endpoint(req: ChatRequest):
     augmented_query = f"{query} | Preferences: {extra_preferences}" if extra_preferences else query
     
     try:
-        top_properties, used_fallback, confidence = _run_rag_pipeline(
+            top_properties, used_fallback, confidence = _run_rag_pipeline(
             augmented_query, 
             accumulated_filters,
             sort_by=sort_by,
+            faiss_top_k=max(FAISS_CANDIDATE_POOL, limit * 10),
             result_limit=limit
         )
     except Exception as e:
@@ -375,7 +441,34 @@ async def ai_advisor_endpoint(req: ChatRequest):
 
     # ─ Recommend ──────────────────────────────────────────────────────────
     elif intent == "recommend":
-        best_prop: Optional[Dict] = top_properties[0] if top_properties else None
+        rec_filters = dict(accumulated_filters)
+        rec_filters.update(analysis.get("filters", {}))
+        if analysis.get("preference_mode") == "explore":
+            # explore mode keeps filters looser when the user wants suggestions
+            rec_filters = {k: v for k, v in rec_filters.items() if v is not None}
+
+        if analysis.get("needs_followup"):
+            egy_reply = _build_recommendation_followup(rec_filters)
+            if not egy_reply:
+                egy_reply = "علشان أرشحلك حاجة مناسبة، ابعتلي الميزانية والمساحة والمكان اللي يهمك."
+            session_mgr.add_interaction(user_id, query, egy_reply)
+            return {
+                "module": "Recommend",
+                "filters_extracted": rec_filters,
+                "top_properties": [],
+                "recommendation": None,
+                "comparison": None,
+                "negotiation": None,
+                "fallback_used": False,
+                "explanation": "Need more preference details before recommending.",
+                "reply_in_egyptian_arabic": egy_reply,
+            }
+
+        best_prop = _recommend_best_property(
+            query=augmented_query,
+            filters=rec_filters,
+            sort_by=sort_by,
+        )
         output_payload["recommendation"] = best_prop
         if best_prop:
             try:
@@ -475,7 +568,7 @@ async def smart_search_endpoint(req: SmartSearchRequest):
             query,
             extraction_filters,
             sort_by=sort_by,
-            faiss_top_k=max(limit * 4, FAISS_CANDIDATE_POOL),
+            faiss_top_k=max(limit * 10, FAISS_CANDIDATE_POOL),
             result_limit=limit,
         )
     except Exception as e:

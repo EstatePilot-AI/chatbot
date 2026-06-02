@@ -14,6 +14,8 @@ Output ONLY a valid JSON object with the following keys:
 3. "selected_property_id": integer or null. (If the user is selecting a property from the last results).
 4. "sort_by": "price_asc", "price_desc", "area_asc", "area_desc", or "relevance".
 5. "extra_preferences": Any subjective requests.
+6. "preference_mode": one of "strict", "balanced", or "explore".
+7. "needs_followup": true if the user wants a recommendation but did not provide enough preference details.
 
 Intents:
 - "search": Looking for properties or browsing.
@@ -33,6 +35,12 @@ If intent is "select_property":
 Fields for "filters":
 - propertyType: "Apartment", "Villa", "Chalet", etc.
 - min_price, max_price, min_area, max_area, rooms, bathrooms, governorate, city, district.
+
+For recommendation intent:
+- If the user gives a budget, area, room count, or location preference, extract it into filters.
+- If the user asks for a recommendation without full details, put the best available preferences into filters and set "preference_mode" to "explore" or "balanced".
+- Use "strict" only when the user clearly states exact requirements.
+- If the user clearly wants a recommendation but does not provide enough usable details, set "needs_followup" to true and include the missing fields you can infer as null.
 
 Example: "عايز شقة في التجمع ب 2 مليون"
 Output: {{"intent": "search", "filters": {{"city": "التجمع الخامٍس", "propertyType": "Apartment", "max_price": 2000000}}, "sort_by": "relevance", "extra_preferences": ""}}

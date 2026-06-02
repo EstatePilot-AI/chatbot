@@ -62,6 +62,7 @@ class QueryAnalyzer:
         """
         intent = data.get("intent", "search").lower()
         filters = data.get("filters", {})
+        limit = data.get("limit")
         
         # Canonical keys
         canonical_filters = {
@@ -83,5 +84,8 @@ class QueryAnalyzer:
             "filters": canonical_filters,
             "selected_property_id": data.get("selected_property_id"),
             "sort_by": data.get("sort_by", "relevance"),
-            "extra_preferences": data.get("extra_preferences", "")
+            "limit": limit,
+            "extra_preferences": data.get("extra_preferences", ""),
+            "preference_mode": data.get("preference_mode", ""),
+            "needs_followup": data.get("needs_followup", False)
         }
