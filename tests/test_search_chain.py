@@ -41,6 +41,8 @@ class ParseStructuredSearchResponseTests(unittest.TestCase):
         )
 
         self.assertIn("warm acknowledgement", prompt_text)
+        self.assertIn("أهلاً وسهلاً", prompt_text)
+        self.assertIn("أهلاً بحضرتك", prompt_text)
         self.assertIn("2 to 3", prompt_text)
         self.assertIn("next step", prompt_text)
 
