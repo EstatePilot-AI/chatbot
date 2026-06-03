@@ -21,6 +21,7 @@ from search_chain import SearchChain
 from compare_chain import CompareChain
 from negotiation_chain import NegotiationChain
 from session_manager import SessionManager
+from property_response_mapper import map_displayed_properties
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -399,7 +400,7 @@ async def ai_advisor_endpoint(req: ChatRequest):
     output_payload: Dict[str, Any] = {
         "module":                  intent.title(),
         "filters_extracted":       accumulated_filters,
-        "top_properties":          top_properties,
+        "top_properties":          [],
         "recommendation":          None,
         "comparison":              None,
         "negotiation":             None,
@@ -416,27 +417,35 @@ async def ai_advisor_endpoint(req: ChatRequest):
     # ─ Search ─────────────────────────────────────────────────────────────
     if intent == "search":
         if top_properties:
+            displayed_properties = []
             try:
-                egy_reply = search_chain_instance.execute(
+                structured_reply = search_chain_instance.execute_structured(
                     query=query,
                     properties=top_properties,
                     history=history_str,
                 )
+                egy_reply = structured_reply["reply_in_egyptian_arabic"]
+                displayed_properties = map_displayed_properties(
+                    structured_reply.get("displayed_property_ids", []),
+                    top_properties,
+                )
+                explanation = "FAISS → filter → score → structured response."
             except Exception as e:
                 logger.error(f"[{user_id}] SearchChain failed, using hard fallback: {e}")
                 # Construct a basic text fallback if LLM fails
+                displayed_properties = top_properties[:3]
                 egy_reply = "آسف يا فندم، السيستم مهنج شوية في الكلام بس دي الشقق اللي لقتها لك وتناسبك:\n\n"
-                for i, p in enumerate(top_properties[:3], 1):
+                for i, p in enumerate(displayed_properties, 1):
                     egy_reply += f"{i}. {p.get('propertyType')} في {p.get('district')}، مساحة {p.get('area')}م، بسعر {p.get('price'):,} جنيه.\n"
                 egy_reply += "\nممكن تسألني عن أي واحدة فيهم بالتفصيل لما السيستم يرجع طبيعي."
-            explanation = "FAISS → filter → score → Hard Fallback (LLM failed)."
+                explanation = "FAISS → filter → score → hard fallback (LLM failed)."
+
+            output_payload["top_properties"] = displayed_properties
         else:
             egy_reply   = "مش لاقي عقارات تناسب البحث ده دلوقتي للأسف. لو تحب، ابعتلي ميزانية أو منطقة أو نوع العقار وأنا احسن البحث."
             explanation = "No properties found after filtering."
         
-        # Save results for future selection
-        if top_properties:
-            session_mgr.set_last_shown_properties(user_id, top_properties)
+        if output_payload["top_properties"]:
             egy_reply += "\n\nحضرتك مهتم بأنهي شقة؟"
 
     # ─ Recommend ──────────────────────────────────────────────────────────
@@ -471,6 +480,7 @@ async def ai_advisor_endpoint(req: ChatRequest):
         )
         output_payload["recommendation"] = best_prop
         if best_prop:
+            output_payload["top_properties"] = [best_prop]
             try:
                 recommend_chain = RECOMMEND_PROMPT | llm | StrOutputParser()
                 egy_reply = recommend_chain.invoke({
@@ -491,6 +501,7 @@ async def ai_advisor_endpoint(req: ChatRequest):
         top_2 = top_properties[:2]
         output_payload["comparison"] = top_2
         if len(top_2) >= 2:
+            output_payload["top_properties"] = top_2
             try:
                 egy_reply = compare_chain_instance.execute(
                     query=query,
@@ -510,6 +521,7 @@ async def ai_advisor_endpoint(req: ChatRequest):
         best_prop = top_properties[0] if top_properties else None
         output_payload["negotiation"] = best_prop
         if best_prop:
+            output_payload["top_properties"] = [best_prop]
             try:
                 egy_reply = negotiation_chain_instance.execute(
                     query=query,
@@ -532,6 +544,7 @@ async def ai_advisor_endpoint(req: ChatRequest):
     output_payload["reply_in_egyptian_arabic"] = egy_reply.strip()
     output_payload["explanation"]              = explanation
 
+    session_mgr.set_last_shown_properties(user_id, output_payload["top_properties"])
     session_mgr.add_interaction(user_id, query, egy_reply.strip())
     logger.info(f"[{user_id}] Response dispatched successfully.")
     return output_payload
