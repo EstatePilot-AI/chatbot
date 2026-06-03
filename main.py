@@ -22,6 +22,7 @@ from compare_chain import CompareChain
 from negotiation_chain import NegotiationChain
 from session_manager import SessionManager
 from property_response_mapper import map_displayed_properties
+from reply_formatting import ensure_friendly_greeting, format_fallback_reply
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -536,9 +537,15 @@ async def ai_advisor_endpoint(req: ChatRequest):
             egy_reply   = "مش لاقي عقار محدد عشان نتفاوض عليه. لو تبعتلي عقار بعينه أو مواصفاته، أقولك هل سعره مناسب وإزاي تفاوض عليه."
             explanation = "No property identified for negotiation."
 
-    # ── 9. Prepend fallback note when soft scoring was used ───────────────
-    if used_fallback and egy_reply:
-        egy_reply = FALLBACK_NOTE_AR + egy_reply
+    # ── 9. Ensure search replies open warmly, including soft fallback notes ─
+    if used_fallback:
+        egy_reply = format_fallback_reply(
+            egy_reply,
+            used_fallback=used_fallback,
+            fallback_note=FALLBACK_NOTE_AR,
+        )
+    elif intent == "search":
+        egy_reply = ensure_friendly_greeting(egy_reply)
 
     # ── 10. Finalise payload + save interaction ───────────────────────────
     output_payload["reply_in_egyptian_arabic"] = egy_reply.strip()
