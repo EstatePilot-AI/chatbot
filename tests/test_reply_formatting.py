@@ -1,21 +1,9 @@
 import unittest
 
-from reply_formatting import ensure_friendly_greeting, format_fallback_reply
+from reply_formatting import format_fallback_reply
 
 
 class FormatFallbackReplyTests(unittest.TestCase):
-    def test_ensure_friendly_greeting_adds_default_greeting(self):
-        reply = "دي أفضل الاختيارات المتاحة ليك."
-
-        formatted = ensure_friendly_greeting(reply)
-
-        self.assertEqual(formatted, "أهلاً وسهلاً!\n\nدي أفضل الاختيارات المتاحة ليك.")
-
-    def test_ensure_friendly_greeting_keeps_existing_greeting(self):
-        reply = "أهلاً بحضرتك! دي أفضل الاختيارات المتاحة ليك."
-
-        self.assertEqual(ensure_friendly_greeting(reply), reply)
-
     def test_normal_reply_without_fallback_is_unchanged(self):
         reply = "أهلاً وسهلاً! دي أفضل الاختيارات المتاحة ليك."
 

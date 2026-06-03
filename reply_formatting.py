@@ -15,11 +15,6 @@ GREETING_PREFIXES_AR = (
 )
 
 
-def _has_initial_greeting(reply: str) -> bool:
-    stripped = reply.strip()
-    return any(stripped.startswith(prefix) for prefix in GREETING_PREFIXES_AR)
-
-
 def _split_initial_greeting(reply: str) -> Tuple[str, str]:
     stripped = reply.strip()
     for prefix in GREETING_PREFIXES_AR:
@@ -29,16 +24,6 @@ def _split_initial_greeting(reply: str) -> Tuple[str, str]:
                 end += 1
             return stripped[:end].strip(), stripped[end:].strip()
     return DEFAULT_GREETING_AR, stripped
-
-
-def ensure_friendly_greeting(reply: str) -> str:
-    if not reply:
-        return reply
-
-    stripped = reply.strip()
-    if _has_initial_greeting(stripped):
-        return stripped
-    return f"{DEFAULT_GREETING_AR}\n\n{stripped}"
 
 
 def format_fallback_reply(
